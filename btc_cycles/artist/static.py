@@ -153,36 +153,39 @@ class StaticArtist:
         self.axes.set_theta_direction(-1)
         self.axes.set_theta_offset(np.pi / 2.0)
 
-        grid_intervals = [
-            0.001,
-            0.01,
-            0.1,
-            1,
-            10,
-            100,
-            1000,
-            10000,
-            100000,
-            1000000,
-        ]
-
-        labels = [
-            "0.001",
-            "0.01",
-            "0.1",
-            "1",
-            "10",
-            "100",
-            "1k",
-            "10k",
-            "100k",
-            "1M",
-        ]
+        # Calculate dynamic grid intervals based on the max price
+        max_price = self.bitcoin.prices.Close.max()
+        min_price = self.bitcoin.prices.Close.min()
+        
+        # Find the order of magnitude of max price
+        import math
+        max_magnitude = 10 ** math.ceil(math.log10(max_price))
+        
+        # Generate grid intervals from min to max (next 10x multiple)
+        grid_intervals = []
+        current = 0.001
+        while current <= max_magnitude:
+            grid_intervals.append(current)
+            current *= 10
+        
+        # Generate corresponding labels
+        labels = []
+        for val in grid_intervals:
+            if val < 1:
+                labels.append(str(val))
+            elif val < 1000:
+                labels.append(str(int(val)))
+            elif val < 1000000:
+                labels.append(f"{int(val / 1000)}k")
+            elif val < 1000000000:
+                labels.append(f"{int(val / 1000000)}M")
+            else:
+                labels.append(f"{int(val / 1000000000)}B")
 
         start_index = next(
             i
             for i, v in enumerate(grid_intervals)
-            if v >= self.bitcoin.prices.Close.min()
+            if v >= min_price
         )
 
         # set gridline color
@@ -193,6 +196,9 @@ class StaticArtist:
             grid_intervals[start_index:],
             labels=labels[start_index:],
         )
+
+        # Set the radial axis limits to scale the plot to fill the space
+        self.axes.set_ylim(grid_intervals[start_index], max_magnitude)
 
         # Set xticks and labels
         self.axes.set_xticks(
