@@ -1,13 +1,14 @@
 """prices module"""
 
+from datetime import datetime
 from typing import Optional
 
 import pandas as pd
 
+import btc_cycles.config as config
+
 from .halvings import Halvings
 from .sources import Source
-
-import btc_cycles.config as config 
 
 
 def _find_ath(dataframe: pd.DataFrame) -> pd.DataFrame:
@@ -72,46 +73,49 @@ class Prices:
         halvings (DataFrame): halving data
     """
 
-    coin: str = config.token
-    source: Optional[str] = None
-    fiat: Optional[str] = None
-    data: Optional[pd.DataFrame] = None
-    halvings: Optional[pd.DataFrame] = None
-
-    def __init__(self, currency: str, source: str, api_key: str):
+    def __init__(
+        self,
+        currency: str,
+        source: str,
+        api_key: Optional[str],
+        *,
+        token: Optional[str] = None,
+        start_date: Optional[datetime] = None,
+        halvings: Optional[pd.DataFrame] = None,
+    ):
+        self.coin = config.token if token is None else token
         self.source = source
         self.fiat = currency
-        # get price data
-        self.data = Source(source, api_key).get_data(self.coin, self.fiat)
-        # get halving data
-        self.halvings = Halvings().data
-        # format DataFrame
+        market = Source(source, api_key)
+        base, _, quote = self.coin.partition("/")
+        self.data = market.get_data(base, currency, start_date)
+        if quote:
+            quote_data = market.get_data(quote, currency, start_date)
+            self.data = self.data.merge(
+                quote_data,
+                on="Date",
+                how="inner",
+                suffixes=("", "_quote"),
+                validate="one_to_one",
+            )
+            if self.data.empty:
+                raise ValueError(f"No common daily closes for {self.coin}.")
+            self.data["Close"] /= self.data.pop("Close_quote")
+        self.halvings = Halvings().data if halvings is None else halvings
         self._fmt_df()
-        # set metrics
         self._set_metrics()
 
     def _fmt_df(self) -> None:
         """Format DataFrame"""
-        # make Date UTC aware
-        self.data["Date"] = pd.to_datetime(self.data["Date"]).dt.tz_localize("UTC")
-        # add column to merged df so to keep track of halving dates
-        halvings = self.halvings.copy()
-        halvings["Halving"] = halvings["Date"]
-        self.data = self.data.merge(
-            halvings,
-            how="outer",  # keep all halving dates
-            on="Date",
+        self.data["Date"] = pd.to_datetime(self.data["Date"], utc=True)
+        halvings = self.halvings.dropna(subset=["Date"]).copy()
+        halvings["Halving"] = halvings.pop("Date").dt.normalize()
+        self.data = pd.merge_asof(
+            self.data.sort_values("Date"),
+            halvings.sort_values("Halving"),
+            left_on="Date",
+            right_on="Halving",
         )
-        # # fill NaNs due to merge only on subset of columns
-        self.data[["block", "cycle_length", "cycle_id", "Halving", "reward"]] = (
-            self.data[["block", "cycle_length", "cycle_id", "Halving", "reward"]]
-            .infer_objects()
-            .ffill()
-        )
-        # remove Halvings outside of prices datarange
-        self.data = self.data[self.data["Close"].notna()]
-        # sort by date (ATH calculation requires ascending order)
-        self.data = self.data.sort_values("Date").reset_index(drop=True)
 
     def _set_metrics(self) -> None:
         """set metrics to prices DataFrame"""

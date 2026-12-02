@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import datetime
-from typing import TYPE_CHECKING, Literal, Union
+from typing import TYPE_CHECKING, Literal, Optional, Union
+
+import btc_cycles.config as config
 
 from ..artist import Artist
-from .halvings import Halvings, get_halving_data
+from .halvings import Halvings
 from .prices import Prices
-import btc_cycles.config as config 
-
-# TODO: for now its assuming that the
-#  cycle length is the same as previous
 
 if TYPE_CHECKING:
     import matplotlib.figure
@@ -21,19 +19,19 @@ class Bitcoin:
     """Bitcoin
 
     Bitcoin class stores bitcoin prices and halvings data.
-    All sources require an API key.
-
     Available data sources:
-    - coinmarketcap
-    - cryptocompare
+    - coinmetrics (default for USD, public API)
+    - cryptocompare (API key required)
     - coinmarketcap-free (**legacy broken source**)
 
     Plot bitcoin prices and halvings data.
 
     Args:
-        source (str, optional): data source. Defaults to "cryptocompare".
-        currency (str, optional): currency. Defaults to "USD".
+        source (str, optional): data source. Defaults to Coin Metrics for USD.
+        currency (str, optional): quote currency. Defaults to the configuration.
         api_key (str, optional): API key. Defaults to None.
+        token (str, optional): asset symbol or "BTC/ETH". Defaults to the
+            configured asset.
 
     Attributes:
         prices (DataFrame): bitcoin prices
@@ -44,16 +42,44 @@ class Bitcoin:
 
     def __init__(
         self,
-        source: str = "coinmarketcap-free",
-        currency: str = config.currency,
-        api_key: str = None,
+        source: Optional[str] = None,
+        currency: Optional[str] = None,
+        api_key: Optional[str] = None,
+        *,
+        token: Optional[str] = None,
     ):
-        # get processed price data
-        self.prices = Prices(currency=currency, source=source, api_key=api_key).data
-        # save halving data
-        self.halvings = Halvings().data
-        # predicted next halving date and block
-        self.predicted_halving_date, self.predicted_halving_block = get_halving_data()
+        self.token = config.token if token is None else token.upper()
+        base, _, quote = self.token.partition("/")
+        self.is_ratio = bool(quote)
+        default_currency = "USD" if self.is_ratio else config.currency
+        self.currency = (default_currency if currency is None else currency).upper()
+        if self.is_ratio and self.currency != "USD":
+            raise ValueError(f"{self.token} uses USD daily closes.")
+        default_source = "coinmetrics" if self.currency == "USD" else "cryptocompare"
+        self.source = default_source if source is None else source
+        self.unit = f"{quote} per {base}" if self.is_ratio else self.currency
+
+        settings = config.currencies.get(self.token)
+        if self.token == config.token:
+            self.token_name, start_date = config.token_name, config.start_date
+        elif settings:
+            self.token_name = settings["token_name"]
+            start_date = datetime.datetime(*settings["start_date"])
+        else:
+            raise ValueError(f"Unknown asset or ratio: {self.token}")
+
+        halvings = Halvings()
+        self.halvings = halvings.data
+        self.predicted_halving_date = halvings.predicted_date
+        self.predicted_halving_block = halvings.predicted_block
+        self.prices = Prices(
+            currency=self.currency,
+            source=self.source,
+            api_key=api_key,
+            token=self.token,
+            start_date=start_date,
+            halvings=self.halvings,
+        ).data
 
     def plot(
         self,

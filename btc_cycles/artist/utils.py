@@ -29,10 +29,7 @@ class ColorBar:
 
     def _set_cmap(self, bitcoin: Bitcoin) -> None:
         """set colors"""
-        self.norm = mcolors.Normalize(
-            vmin=bitcoin.prices["distance_ath_perc"].min(),
-            vmax=bitcoin.prices["distance_ath_perc"].max(),
-        )
+        self.norm = mcolors.Normalize(vmin=-1, vmax=0)
         self.cmap = plt.get_cmap("cool")
 
 
@@ -59,11 +56,16 @@ class ProgressLabels:
         """get moments for each progress value"""
         # for each progress value, get the corresponding dates
         # (for each cycle_id get the first date matching the progress)
-        for progress in [0.00, 0.25, 0.50, 0.75]:
+        progress_marks = [0.00, 0.25, 0.50, 0.75]
+        active_cycle = bitcoin.halvings["cycle_length"].last_valid_index()
+        active_cycle_id = bitcoin.halvings.loc[active_cycle, "cycle_id"]
+        for progress in progress_marks:
+            prices = bitcoin.prices
+            if progress:
+                # The current cycle's quarter dates are added as estimates below.
+                prices = prices[prices["cycle_id"] != active_cycle_id]
             self.labels.append(
-                bitcoin.prices[
-                    abs((bitcoin.prices["cycle_progress"] - progress)) < 0.0005
-                ]
+                prices[abs(prices["cycle_progress"] - progress) < 0.0005]
                 .groupby("cycle_id")
                 .first()
                 .reset_index()
@@ -75,13 +77,20 @@ class ProgressLabels:
             lambda x: round(x, 2)
         )
         # # concat groupby objects as formatted strings
-        self.labels = self.labels.groupby("cycle_progress")["Date"].apply(
-            lambda x: "".join(
-                f"{label}\n" for label in x.dt.strftime("%d-%m-%Y").to_list()
+        self.labels = (
+            self.labels.groupby("cycle_progress")["Date"]
+            .apply(
+                lambda x: "".join(
+                    f"{label}\n" for label in x.dt.strftime("%d-%m-%Y").to_list()
+                )
             )
+            .reindex(progress_marks, fill_value="")
         )
 
         self._add_predicted(bitcoin)
+        self.labels = [
+            f"{progress:.0%}\n{label}" for progress, label in self.labels.items()
+        ]
 
     def _add_predicted(self, bitcoin) -> None:
         """adds predicted halving date to labels"""
@@ -89,7 +98,8 @@ class ProgressLabels:
         expected_length = bitcoin.halvings["cycle_length"].dropna().iloc[-1]
         # list of predicted dates (0.25, 0.5 and 0.75 of the cycle)
         predicted_dates = [bitcoin.predicted_halving_date] + [
-            bitcoin.halvings["Date"].dropna().iloc[-2] + dt.timedelta(days=x)
+            bitcoin.halvings["Date"].dropna().iloc[-2].normalize()
+            + dt.timedelta(days=x)
             for x in [x * expected_length for x in [0.25, 0.5, 0.75]]
         ]
         # string and add to labels

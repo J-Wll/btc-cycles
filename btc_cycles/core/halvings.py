@@ -19,15 +19,17 @@ def get_halving_data() -> tuple:
     Returns:
         tuple: date (datetime), block (int)
     """
-    response = requests.get(URL).json()
-    date = datetime.datetime.fromtimestamp(response["target"]["predicted_timestamp"])
-    # localize utc
-    date = date.replace(tzinfo=datetime.timezone.utc)
-    block = int(response["target"]["block_number"])
+    response = requests.get(URL, timeout=15)
+    response.raise_for_status()
+    target = response.json()["target"]
+    date = datetime.datetime.fromtimestamp(
+        target["predicted_timestamp"], tz=datetime.timezone.utc
+    )
+    block = int(target["block_number"])
     return date, block
 
 
-def update_predicted_halving_date(data: pd.DataFrame) -> pd.DataFrame:
+def update_predicted_halving_date(data: pd.DataFrame, prediction=None) -> pd.DataFrame:
     """Update predicted halving date
 
     Update the predicted halving date in the halving dataframe
@@ -41,7 +43,7 @@ def update_predicted_halving_date(data: pd.DataFrame) -> pd.DataFrame:
     """
     # TODO: what happends if response is not
     # updated in time? (like in 2024)
-    date, block = get_halving_data()
+    date, block = get_halving_data() if prediction is None else prediction
     # update predicted halving date
     data.loc[data["block"] == block, "Date"] = date
     return data
@@ -70,8 +72,11 @@ class Halvings:
         self.data.reset_index(inplace=True)
         self.data["block"] = self.data["block"].astype(int)
         # update predicted halving date
-        self.data = update_predicted_halving_date(self.data)
-        # cycle length, forced to int
-        self.data["cycle_length"] = (self.data["Date"].diff().dt.days).shift(-1)
+        prediction = get_halving_data()
+        self.predicted_date, self.predicted_block = prediction
+        self.data = update_predicted_halving_date(self.data, prediction)
+        # Match daily closes to the UTC calendar day of each halving.
+        halving_days = self.data["Date"].dt.normalize()
+        self.data["cycle_length"] = (halving_days.shift(-1) - halving_days).dt.days
         # cycle id
         self.data["cycle_id"] = range(1, len(self.data) + 1)
